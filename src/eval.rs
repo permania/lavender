@@ -6,7 +6,7 @@ use std::{
 use indexmap::IndexMap;
 use petgraph::{Graph, algo::toposort, graph::NodeIndex};
 
-use crate::types::{BinOp, Expr, Field, Program, Statement, Value};
+use crate::types::{BinOp, Expr, Program, Statement, Value};
 
 fn bindings_from_program(p: &Program) -> Vec<&Statement> {
     p.iter()
@@ -18,6 +18,55 @@ fn exports_from_program(p: &Program) -> Vec<&Statement> {
     p.iter()
         .filter(|s| matches!(s, Statement::Export(_)))
         .collect()
+}
+
+fn get_export(p: &Program) -> Result<&Expr, String> {
+    let exports = exports_from_program(p);
+    match exports.as_slice() {
+        [Statement::Export(e)] => Ok(e),
+        [] => Err("file has no export statement".to_string()),
+        _ => Err(format!(
+            "file has {} export statements, expected exactly 1",
+            exports.len()
+        )),
+    }
+}
+
+fn eval_program(p: &Program) -> Result<Value, String> {
+    let mut scope: HashMap<String, Value> = HashMap::new();
+
+    let bindings = bindings_from_program(p);
+    let export = get_export(p)?;
+
+    let graph = dependency_graph(p)?;
+    let order = sorted_dependency_graph(&graph);
+
+    let names: Vec<&String> = order.iter().map(|idx| &graph[*idx]).collect();
+
+    for name in names {
+        let bind = bindings
+            .iter()
+            .find(|s| {
+                if let Statement::Bind { name: n, .. } = s {
+                    n == name
+                } else {
+                    false
+                }
+            })
+            .ok_or_else(|| format!("statement not found for name {name}"))?;
+
+        if let Statement::Bind {
+            name: inner_name,
+            value,
+        } = bind
+        {
+            scope.insert(inner_name.to_string(), eval_expr(value, &scope)?);
+        } else {
+            unreachable!()
+        }
+    }
+
+    Ok(eval_expr(export, &scope)?)
 }
 
 fn eval_expr(expr: &Expr, scope: &HashMap<String, Value>) -> Result<Value, String> {
@@ -73,8 +122,8 @@ fn eval_expr(expr: &Expr, scope: &HashMap<String, Value>) -> Result<Value, Strin
     }
 }
 
-fn sorted_dependency_graph(p: &Program) -> Vec<NodeIndex> {
-    toposort(&dependency_graph(&p).unwrap(), None).unwrap()
+fn sorted_dependency_graph(g: &Graph<String, ()>) -> Vec<NodeIndex> {
+    toposort(g, None).unwrap()
 }
 
 fn dependency_graph(p: &Program) -> Result<Graph<String, ()>, String> {
@@ -127,19 +176,20 @@ fn free_vars(expr: &Expr) -> HashSet<String> {
 mod tests {
     use std::collections::HashMap;
 
-use indexmap::IndexMap;
-use petgraph::algo::toposort;
+    use indexmap::IndexMap;
+    use petgraph::algo::toposort;
 
     use crate::{
-        eval::{dependency_graph, eval_expr, sorted_dependency_graph},
-        parse::parse_program, types::{BinOp, Expr, Value},
+        eval::{dependency_graph, eval_expr, eval_program, sorted_dependency_graph},
+        parse::parse_program,
+        types::{BinOp, Expr, Value},
     };
 
     #[test]
     fn dependency_list_orders_simple_chain() {
         let (_, p) = parse_program("a = 5, b = a, -> b,").unwrap();
         let graph = dependency_graph(&p).unwrap();
-        let sorted = sorted_dependency_graph(&p);
+        let sorted = sorted_dependency_graph(&graph);
 
         let names: Vec<&String> = sorted.iter().map(|idx| &graph[*idx]).collect();
         let a_pos = names.iter().position(|n| *n == "a").unwrap();
@@ -155,7 +205,8 @@ use petgraph::algo::toposort;
     #[test]
     fn dependency_list_handles_no_dependencies() {
         let (_, p) = parse_program("a = 5, b = 6, -> a,").unwrap();
-        let sorted = sorted_dependency_graph(&p);
+        let graph = dependency_graph(&p).unwrap();
+        let sorted = sorted_dependency_graph(&graph);
 
         assert_eq!(sorted.len(), 2);
     }
@@ -171,7 +222,7 @@ use petgraph::algo::toposort;
     fn dependency_list_orders_longer_chain() {
         let (_, p) = parse_program("a = 5, b = a, c = b, -> c,").unwrap();
         let graph = dependency_graph(&p).unwrap();
-        let sorted = sorted_dependency_graph(&p);
+        let sorted = sorted_dependency_graph(&graph);
 
         let names: Vec<&String> = sorted.iter().map(|idx| &graph[*idx]).collect();
         let a_pos = names.iter().position(|n| *n == "a").unwrap();
@@ -272,5 +323,27 @@ use petgraph::algo::toposort;
             right: Box::new(Expr::String("a".to_string())),
         };
         assert!(eval_expr(&expr, &scope).is_err());
+    }
+
+    #[test]
+    fn evaluates_full_program() {
+        let src = r#"
+        padding = margin,
+        margin = 4,
+        greeting = "hello world",
+        -> { +margin; +padding; +greeting },
+    "#;
+        let (_, p) = parse_program(src).unwrap();
+        let result = eval_program(&p).unwrap();
+
+        let mut expected = IndexMap::new();
+        expected.insert("margin".to_string(), Value::Number(4.0));
+        expected.insert("padding".to_string(), Value::Number(4.0));
+        expected.insert(
+            "greeting".to_string(),
+            Value::String("hello world".to_string()),
+        );
+
+        assert_eq!(result, Value::Record(expected));
     }
 }
