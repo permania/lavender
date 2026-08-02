@@ -3,9 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use petgraph::{Graph, graph::NodeIndex};
+use indexmap::IndexMap;
+use petgraph::{Graph, algo::toposort, graph::NodeIndex};
 
-use crate::types::{Expr, Program, Statement};
+use crate::types::{BinOp, Expr, Field, Program, Statement, Value};
 
 fn bindings_from_program(p: &Program) -> Vec<&Statement> {
     p.iter()
@@ -19,7 +20,64 @@ fn exports_from_program(p: &Program) -> Vec<&Statement> {
         .collect()
 }
 
-fn dependency_list(p: &Program) -> Result<Graph<String, ()>, String> {
+fn eval_expr(expr: &Expr, scope: &HashMap<String, Value>) -> Result<Value, String> {
+    match expr {
+        Expr::Number(n) => Ok(Value::Number(*n)),
+        Expr::String(s) => Ok(Value::String(s.clone())),
+        Expr::Reference(n) => {
+            let value = scope
+                .get(n)
+                .ok_or_else(|| format!("undefined reference {n}"))?
+                .clone();
+            Ok(value)
+        }
+        Expr::List(v) => {
+            let values: Result<Vec<Value>, String> =
+                v.iter().map(|e| eval_expr(e, scope)).collect();
+            Ok(Value::List(values?))
+        }
+        Expr::Record(v) => {
+            let result: Result<IndexMap<String, Value>, String> = v
+                .iter()
+                .map(|(key, value_expr)| {
+                    let value = eval_expr(value_expr, scope)?;
+                    Ok((key.clone(), value))
+                })
+                .collect();
+            Ok(Value::Record(result?))
+        }
+        Expr::BinaryOp { left, right, op } => {
+            let left_value = eval_expr(&*left, scope)?;
+            let right_value = eval_expr(&*right, scope)?;
+
+            match op {
+                BinOp::Add => match (left_value, right_value) {
+                    (Value::Number(a), Value::Number(b)) => Ok(Value::Number(a + b)),
+                    (Value::String(a), Value::String(b)) => Ok(Value::String(format!("{a}{b}"))),
+                    _ => Err("invalid operands for +".to_string()),
+                },
+                BinOp::Sub => match (left_value, right_value) {
+                    (Value::Number(a), Value::Number(b)) => Ok(Value::Number(a - b)),
+                    _ => Err("invalid operands for -".to_string()),
+                },
+                BinOp::Mul => match (left_value, right_value) {
+                    (Value::Number(a), Value::Number(b)) => Ok(Value::Number(a * b)),
+                    _ => Err("invalid operands for *".to_string()),
+                },
+                BinOp::Div => match (left_value, right_value) {
+                    (Value::Number(a), Value::Number(b)) => Ok(Value::Number(a / b)),
+                    _ => Err("invalid operands for /".to_string()),
+                },
+            }
+        }
+    }
+}
+
+fn sorted_dependency_graph(p: &Program) -> Vec<NodeIndex> {
+    toposort(&dependency_graph(&p).unwrap(), None).unwrap()
+}
+
+fn dependency_graph(p: &Program) -> Result<Graph<String, ()>, String> {
     let mut graph = Graph::<String, ()>::new();
     let mut indices = HashMap::<String, NodeIndex>::new();
 
@@ -67,15 +125,21 @@ fn free_vars(expr: &Expr) -> HashSet<String> {
 }
 
 mod tests {
-    use petgraph::algo::toposort;
+    use std::collections::HashMap;
 
-    use crate::{eval::dependency_list, parse::parse_program};
+use indexmap::IndexMap;
+use petgraph::algo::toposort;
+
+    use crate::{
+        eval::{dependency_graph, eval_expr, sorted_dependency_graph},
+        parse::parse_program, types::{BinOp, Expr, Value},
+    };
 
     #[test]
     fn dependency_list_orders_simple_chain() {
         let (_, p) = parse_program("a = 5, b = a, -> b,").unwrap();
-        let graph = dependency_list(&p).unwrap();
-        let sorted = toposort(&graph, None).unwrap();
+        let graph = dependency_graph(&p).unwrap();
+        let sorted = sorted_dependency_graph(&p);
 
         let names: Vec<&String> = sorted.iter().map(|idx| &graph[*idx]).collect();
         let a_pos = names.iter().position(|n| *n == "a").unwrap();
@@ -91,8 +155,7 @@ mod tests {
     #[test]
     fn dependency_list_handles_no_dependencies() {
         let (_, p) = parse_program("a = 5, b = 6, -> a,").unwrap();
-        let graph = dependency_list(&p).unwrap();
-        let sorted = toposort(&graph, None).unwrap();
+        let sorted = sorted_dependency_graph(&p);
 
         assert_eq!(sorted.len(), 2);
     }
@@ -100,15 +163,15 @@ mod tests {
     #[test]
     fn dependency_list_fails_on_undefined_reference() {
         let (_, p) = parse_program("a = b, -> a,").unwrap();
-        let result = dependency_list(&p);
+        let result = dependency_graph(&p);
         assert!(result.is_err());
     }
 
     #[test]
     fn dependency_list_orders_longer_chain() {
         let (_, p) = parse_program("a = 5, b = a, c = b, -> c,").unwrap();
-        let graph = dependency_list(&p).unwrap();
-        let sorted = toposort(&graph, None).unwrap();
+        let graph = dependency_graph(&p).unwrap();
+        let sorted = sorted_dependency_graph(&p);
 
         let names: Vec<&String> = sorted.iter().map(|idx| &graph[*idx]).collect();
         let a_pos = names.iter().position(|n| *n == "a").unwrap();
@@ -125,8 +188,89 @@ mod tests {
     #[test]
     fn dependency_list_detects_cycle() {
         let (_, p) = parse_program("a = b, b = a, -> a,").unwrap();
-        let graph = dependency_list(&p).unwrap();
+        let graph = dependency_graph(&p).unwrap();
         let result = toposort(&graph, None);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn evals_number() {
+        let scope = HashMap::new();
+        assert_eq!(
+            eval_expr(&Expr::Number(5.0), &scope),
+            Ok(Value::Number(5.0))
+        );
+    }
+
+    #[test]
+    fn evals_reference() {
+        let mut scope = HashMap::new();
+        scope.insert("a".to_string(), Value::Number(5.0));
+        let result = eval_expr(&Expr::Reference("a".to_string()), &scope);
+        assert_eq!(result, Ok(Value::Number(5.0)));
+    }
+
+    #[test]
+    fn fails_on_undefined_reference() {
+        let scope = HashMap::new();
+        let result = eval_expr(&Expr::Reference("missing".to_string()), &scope);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn evals_list_of_numbers() {
+        let scope = HashMap::new();
+        let expr = Expr::List(vec![Expr::Number(1.0), Expr::Number(2.0)]);
+        let result = eval_expr(&expr, &scope);
+        assert_eq!(
+            result,
+            Ok(Value::List(vec![Value::Number(1.0), Value::Number(2.0)]))
+        );
+    }
+
+    #[test]
+    fn evals_record() {
+        let scope = HashMap::new();
+        let expr = Expr::Record(vec![("a".to_string(), Expr::Number(5.0))]);
+        let result = eval_expr(&expr, &scope);
+        let mut expected = IndexMap::new();
+        expected.insert("a".to_string(), Value::Number(5.0));
+        assert_eq!(result, Ok(Value::Record(expected)));
+    }
+
+    #[test]
+    fn evals_addition() {
+        let scope = HashMap::new();
+        let expr = Expr::BinaryOp {
+            op: BinOp::Add,
+            left: Box::new(Expr::Number(5.0)),
+            right: Box::new(Expr::Number(3.0)),
+        };
+        assert_eq!(eval_expr(&expr, &scope), Ok(Value::Number(8.0)));
+    }
+
+    #[test]
+    fn evals_string_concat() {
+        let scope = HashMap::new();
+        let expr = Expr::BinaryOp {
+            op: BinOp::Add,
+            left: Box::new(Expr::String("a".to_string())),
+            right: Box::new(Expr::String("b".to_string())),
+        };
+        assert_eq!(
+            eval_expr(&expr, &scope),
+            Ok(Value::String("ab".to_string()))
+        );
+    }
+
+    #[test]
+    fn fails_on_invalid_operands() {
+        let scope = HashMap::new();
+        let expr = Expr::BinaryOp {
+            op: BinOp::Add,
+            left: Box::new(Expr::Number(5.0)),
+            right: Box::new(Expr::String("a".to_string())),
+        };
+        assert!(eval_expr(&expr, &scope).is_err());
     }
 }
