@@ -11,7 +11,6 @@ pub(crate) enum Value {
 #[derive(Debug, Clone)]
 pub(crate) enum Statement {
     Bind { name: String, value: Expr },
-    Import { name: String, path: String },
     Export(Expr),
 }
 

@@ -1,29 +1,14 @@
-use nom::branch::alt;
-use nom::bytes::complete::escaped_transform;
-use nom::bytes::complete::tag;
-use nom::character::complete::alpha1;
-use nom::character::complete::alphanumeric0;
-use nom::character::complete::char;
-use nom::character::complete::digit1;
-use nom::character::complete::multispace0;
-use nom::character::complete::none_of;
-use nom::combinator::map;
-use nom::combinator::map_res;
-use nom::combinator::peek;
-use nom::combinator::recognize;
-use nom::combinator::value;
-use nom::multi::many0;
-use nom::multi::separated_list0;
-use nom::sequence::delimited;
-use nom::sequence::pair;
-use nom::sequence::preceded;
-use nom::sequence::separated_pair;
-use nom::sequence::terminated;
-use nom::{IResult, Parser};
+use nom::{
+    IResult, Parser,
+    branch::alt,
+    bytes::complete::{escaped_transform, tag},
+    character::complete::{alpha1, alphanumeric0, char, digit1, multispace0, none_of},
+    combinator::{all_consuming, map, map_res, peek, recognize, value},
+    multi::{many0, separated_list0},
+    sequence::{delimited, pair, preceded, separated_pair, terminated},
+};
 
-use crate::types::Expr;
-use crate::types::Program;
-use crate::types::Statement;
+use crate::types::{Expr, Program, Statement};
 
 fn ws<'a, F, O>(inner: F) -> impl Parser<&'a str, Output = O, Error = nom::error::Error<&'a str>>
 where
@@ -123,27 +108,12 @@ pub(crate) fn parse_export(input: &str) -> IResult<&str, Statement> {
     map(preceded(ws(tag("->")), parse_atom), Statement::Export).parse(input)
 }
 
-pub(crate) fn parse_import(input: &str) -> IResult<&str, Statement> {
-    map(
-        separated_pair(
-            identifier,
-            ws(tag("<-")),
-            delimited(char('"'), parse_string_inner, char('"')),
-        ),
-        |(k, v)| Statement::Import {
-            name: k.to_string(),
-            path: v,
-        },
-    )
-    .parse(input)
-}
-
 pub(crate) fn parse_statement(input: &str) -> IResult<&str, Statement> {
-    alt((parse_binding, parse_export, parse_import)).parse(input)
+    alt((parse_binding, parse_export)).parse(input)
 }
 
 pub(crate) fn parse_program(input: &str) -> IResult<&str, Program> {
-    many0(ws(terminated(parse_statement, ws(char(','))))).parse(input)
+    all_consuming(many0(ws(terminated(parse_statement, ws(char(',')))))).parse(input)
 }
 
 #[cfg(test)]
@@ -271,6 +241,11 @@ mod tests {
     }
 
     #[test]
+    fn fails_on_record_with_space_before_inherit() {
+        assert!(parse_record("{ + var }").is_err());
+    }
+
+    #[test]
     fn parses_mixed_record() {
         let (rest, expr) = parse_record("{ +key; key2: value2 }").unwrap();
         assert_eq!(rest, "");
@@ -350,27 +325,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_import() {
-        let (rest, stmt) = parse_import(r#"colors <- "colors.wrl""#).unwrap();
-        assert_eq!(rest, "");
-        assert!(matches!(stmt, Statement::Import { name, path }
-        if name == "colors" && path == "colors.wrl"));
-    }
-
-    #[test]
-    fn parses_import_with_no_space() {
-        let (rest, stmt) = parse_import(r#"colors<-"colors.wrl""#).unwrap();
-        assert_eq!(rest, "");
-        assert!(matches!(stmt, Statement::Import { name, path }
-        if name == "colors" && path == "colors.wrl"));
-    }
-
-    #[test]
-    fn fails_on_import_without_arrow() {
-        assert!(parse_import(r#"colors "colors.wrl""#).is_err());
-    }
-
-    #[test]
     fn statement_dispatches_to_binding() {
         let (rest, stmt) = parse_statement("a = 5").unwrap();
         assert_eq!(rest, "");
@@ -386,14 +340,6 @@ mod tests {
     }
 
     #[test]
-    fn statement_dispatches_to_import() {
-        let (rest, stmt) = parse_statement(r#"colors <- "colors.wrl""#).unwrap();
-        assert_eq!(rest, "");
-        assert!(matches!(stmt, Statement::Import { name, path }
-        if name == "colors" && path == "colors.wrl"));
-    }
-
-    #[test]
     fn fails_on_garbage_statement() {
         assert!(parse_statement("!!! not valid").is_err());
     }
@@ -403,11 +349,20 @@ mod tests {
         let src = r#"
         kipc = "/path/to/kipc",
         margin = 4,
-        colors <- "colors.wrl",
         -> margin,
     "#;
         let (rest, program) = parse_program(src).unwrap();
         assert_eq!(rest.trim(), "");
-        assert_eq!(program.len(), 4);
+        assert_eq!(program.len(), 3);
+    }
+
+    #[test]
+    fn fails_on_invalid_program_program() {
+        let src = r#"
+        kipc = "/path/to/kipc",
+        margin = 4,
+        -> { +kipc; + margin; },
+    "#;
+        assert!(parse_program(src).is_err())
     }
 }
