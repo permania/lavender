@@ -8,7 +8,7 @@ use nom::{
     sequence::{delimited, pair, preceded, separated_pair, terminated},
 };
 
-use crate::types::{Expr, Program, Statement};
+use crate::types::{BinOp, Expr, Program, Statement};
 
 fn ws<'a, F, O>(inner: F) -> impl Parser<&'a str, Output = O, Error = nom::error::Error<&'a str>>
 where
@@ -93,9 +93,67 @@ fn parse_atom(input: &str) -> IResult<&str, Expr> {
     .parse(input)
 }
 
+fn parse_expr(input: &str) -> IResult<&str, Expr> {
+    alt((
+        parse_add,
+        parse_number,
+        parse_string,
+        parse_reference,
+        parse_list,
+        parse_record,
+    ))
+    .parse(input)
+}
+
+fn parse_add(input: &str) -> IResult<&str, Expr> {
+    map(
+        pair(parse_mult, many0(pair(ws(parse_add_op), parse_mult))),
+        |(first, rest)| {
+            rest.into_iter()
+                .fold(first, |acc, (op, next)| Expr::BinaryOp {
+                    op,
+                    left: Box::new(acc),
+                    right: Box::new(next),
+                })
+        },
+    )
+    .parse(input)
+}
+
+fn parse_mult(input: &str) -> IResult<&str, Expr> {
+    map(
+        pair(parse_atom, many0(pair(ws(parse_mul_op), parse_atom))),
+        |(first, rest)| {
+            rest.into_iter()
+                .fold(first, |acc, (op, next)| Expr::BinaryOp {
+                    op,
+                    left: Box::new(acc),
+                    right: Box::new(next),
+                })
+        },
+    )
+    .parse(input)
+}
+
+fn parse_add_op(input: &str) -> IResult<&str, BinOp> {
+    alt((
+        map(char('+'), |_| BinOp::Add),
+        map(char('-'), |_| BinOp::Sub),
+    ))
+    .parse(input)
+}
+
+fn parse_mul_op(input: &str) -> IResult<&str, BinOp> {
+    alt((
+        map(char('*'), |_| BinOp::Mul),
+        map(char('/'), |_| BinOp::Div),
+    ))
+    .parse(input)
+}
+
 pub(crate) fn parse_binding(input: &str) -> IResult<&str, Statement> {
     map(
-        separated_pair(identifier, ws(char('=')), parse_atom),
+        separated_pair(identifier, ws(char('=')), parse_expr),
         |(k, v)| Statement::Bind {
             name: k.to_string(),
             value: v,
@@ -105,7 +163,7 @@ pub(crate) fn parse_binding(input: &str) -> IResult<&str, Statement> {
 }
 
 pub(crate) fn parse_export(input: &str) -> IResult<&str, Statement> {
-    map(preceded(ws(tag("->")), parse_atom), Statement::Export).parse(input)
+    map(preceded(ws(tag("->")), parse_expr), Statement::Export).parse(input)
 }
 
 pub(crate) fn parse_statement(input: &str) -> IResult<&str, Statement> {
@@ -364,5 +422,73 @@ mod tests {
         -> { +kipc; + margin; },
     "#;
         assert!(parse_program(src).is_err())
+    }
+
+    #[test]
+    fn parses_simple_binop() {
+        let src = r#"1 + 1"#;
+        let (rest, expr) = parse_expr(src).unwrap();
+        assert_eq!(rest.trim(), "");
+        assert_eq!(
+            expr,
+            Expr::BinaryOp {
+                op: BinOp::Add,
+                left: Box::new(Expr::Number(1.0)),
+                right: Box::new(Expr::Number(1.0))
+            }
+        )
+    }
+
+    #[test]
+    fn parses_mixed_binop() {
+        let src = r#"2 * 3 + 4"#;
+        let (rest, expr) = parse_expr(src).unwrap();
+        assert_eq!(rest.trim(), "");
+        assert_eq!(
+            expr,
+            Expr::BinaryOp {
+                op: BinOp::Add,
+                left: Box::new(Expr::BinaryOp {
+                    op: BinOp::Mul,
+                    left: Box::new(Expr::Number(2.0)),
+                    right: Box::new(Expr::Number(3.0))
+                }),
+                right: Box::new(Expr::Number(4.0))
+            }
+        )
+    }
+
+    #[test]
+    fn parses_other_mixed_binop() {
+        let src = r#"2 + 3 + 4"#;
+        let (rest, expr) = parse_expr(src).unwrap();
+        assert_eq!(rest.trim(), "");
+        assert_eq!(
+            expr,
+            Expr::BinaryOp {
+                op: BinOp::Add,
+                left: Box::new(Expr::BinaryOp {
+                    op: BinOp::Add,
+                    left: Box::new(Expr::Number(2.0)),
+                    right: Box::new(Expr::Number(3.0))
+                }),
+                right: Box::new(Expr::Number(4.0))
+            }
+        )
+    }
+
+    #[test]
+    fn parses_string_binop() {
+        let src = r#""hello" + " world""#;
+        let (rest, expr) = parse_expr(src).unwrap();
+        assert_eq!(rest.trim(), "");
+        assert_eq!(
+            expr,
+            Expr::BinaryOp {
+                op: BinOp::Add,
+                left: Box::new(Expr::String(String::from("hello"))),
+                right: Box::new(Expr::String(String::from(" world")))
+            }
+        )
     }
 }

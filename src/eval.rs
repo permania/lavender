@@ -346,4 +346,26 @@ mod tests {
 
         assert_eq!(result, Value::Record(expected));
     }
+
+    #[test]
+    fn evaluates_complex_program() {
+        let src = r#"
+        padding = margin * 2,
+        margin = 4,
+        greeting = "hello" + " world",
+        -> { +margin; +padding; +greeting },
+    "#;
+        let (_, p) = parse_program(src).unwrap();
+        let result = eval_program(&p).unwrap();
+
+        let mut expected = IndexMap::new();
+        expected.insert("margin".to_string(), Value::Number(4.0));
+        expected.insert("padding".to_string(), Value::Number(8.0));
+        expected.insert(
+            "greeting".to_string(),
+            Value::String("hello world".to_string()),
+        );
+
+        assert_eq!(result, Value::Record(expected));
+    }
 }
