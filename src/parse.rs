@@ -3,7 +3,7 @@ use nom::{
     branch::alt,
     bytes::complete::{escaped_transform, tag},
     character::complete::{alpha1, alphanumeric0, char, digit1, multispace0, none_of},
-    combinator::{all_consuming, map, map_res, peek, recognize, value},
+    combinator::{all_consuming, map, map_res, opt, peek, recognize, value},
     multi::{many0, separated_list0},
     sequence::{delimited, pair, preceded, separated_pair, terminated},
 };
@@ -50,18 +50,21 @@ pub(crate) fn parse_reference(input: &str) -> IResult<&str, Expr> {
 }
 
 pub(crate) fn parse_list(input: &str) -> IResult<&str, Expr> {
-    delimited(char('['), parse_elements, char(']')).parse(input)
+    delimited(char('['), ws(parse_elements), char(']')).parse(input)
 }
 
 fn parse_elements(input: &str) -> IResult<&str, Expr> {
-    map(separated_list0(ws(char(',')), parse_atom), Expr::List).parse(input)
+    map(separated_list0(ws(char(',')), parse_expr), Expr::List).parse(input)
 }
 
 pub(crate) fn parse_record(input: &str) -> IResult<&str, Expr> {
     map(
         delimited(
             ws(char('{')),
-            separated_list0(ws(char(';')), parse_field),
+            terminated(
+                separated_list0(ws(char(';')), parse_field),
+                opt(ws(char(';'))),
+            ),
             ws(char('}')),
         ),
         Expr::Record,
@@ -75,7 +78,7 @@ fn parse_field(input: &str) -> IResult<&str, (String, Expr)> {
             (n.to_string(), Expr::Reference(n.to_string()))
         }),
         map(
-            separated_pair(identifier, ws(char(':')), parse_atom),
+            separated_pair(identifier, ws(char(':')), parse_expr),
             |(k, v)| (k.to_string(), v),
         ),
     ))
@@ -228,8 +231,29 @@ mod tests {
     }
 
     #[test]
-    fn parses_list() {
+    fn parses_list_with_single_element() {
+        let (rest, expr) = parse_list(r#"["a string"]"#).unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(expr, Expr::List(v) if v == vec![
+            Expr::String("a string".to_string()),
+        ]));
+    }
+
+    #[test]
+    fn parses_list_with_multiple_elements() {
         let (rest, expr) = parse_list(r#"["a string", 123, idents, "another string"]"#).unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(expr, Expr::List(v) if v == vec![
+            Expr::String("a string".to_string()),
+            Expr::Number(123.0),
+            Expr::Reference("idents".to_string()),
+            Expr::String("another string".to_string()),
+        ]));
+    }
+
+    #[test]
+    fn parses_list_with_whitespace() {
+        let (rest, expr) = parse_list(r#"[ "a string", 123, idents, "another string" ]"#).unwrap();
         assert_eq!(rest, "");
         assert!(matches!(expr, Expr::List(v) if v == vec![
             Expr::String("a string".to_string()),
@@ -251,6 +275,34 @@ mod tests {
         assert!(
             matches!(expr, Expr::Record(v) if v == vec![(String::from("key"), Expr::Reference(String::from("value")))])
         );
+    }
+
+    #[test]
+    fn parses_record_with_semicolon() {
+        let (rest, expr) = parse_record("{ key: value; }").unwrap();
+
+        assert_eq!(rest, "");
+        dbg!(expr);
+    }
+
+    #[test]
+    fn parses_complex_record() {
+        let (rest, expr) = parse_record("{ key: value + other }").unwrap();
+
+        assert_eq!(rest, "");
+
+        assert!(matches!(
+            expr,
+            Expr::Record(v)
+                if v == vec![(
+                    String::from("key"),
+                    Expr::BinaryOp {
+                        op: BinOp::Add,
+                        left: Box::new(Expr::Reference(String::from("value"))),
+                        right: Box::new(Expr::Reference(String::from("other"))),
+                    }
+                )]
+        ));
     }
 
     #[test]
@@ -291,6 +343,129 @@ mod tests {
         assert!(
             matches!(expr, Expr::Record(v) if v == vec![(String::from("key"), Expr::Reference(String::from("key")))])
         );
+    }
+
+    #[test]
+    fn parses_nested_record() {
+        let (rest, expr) = parse_record(r#"{ package: { name: "test"; }; }"#).unwrap();
+        assert_eq!(rest, "");
+
+        assert!(matches!(
+            expr,
+            Expr::Record(v) if v == vec![
+                (
+                    String::from("package"),
+                    Expr::Record(vec![
+                        (
+                            String::from("name"),
+                            Expr::String(String::from("test"))
+                        )
+                    ])
+                )
+            ]
+        ));
+    }
+
+    #[test]
+    fn parses_nested_record_with_list_field() {
+        let (rest, expr) = parse_record(
+            r#"
+    {
+        a: {
+            b: "c";
+            d: [
+                "e"
+            ];
+        };
+    }
+    "#,
+        )
+        .unwrap();
+
+        assert_eq!(rest, "");
+
+        assert!(matches!(
+            expr,
+            Expr::Record(v) if v == vec![
+                (
+                    String::from("a"),
+                    Expr::Record(vec![
+                        (
+                            String::from("b"),
+                            Expr::String(String::from("c"))
+                        ),
+                        (
+                            String::from("d"),
+                            Expr::List(vec![
+                                Expr::String(String::from("e"))
+                            ])
+                        )
+                    ])
+                )
+            ]
+        ));
+    }
+
+    #[test]
+    fn parses_two_nested_records() {
+        let (rest, expr) = parse_record(
+            r#"
+    {
+        a: {
+            x: 1;
+        };
+
+        b: {
+            y: 2;
+        };
+    }
+    "#,
+        )
+        .unwrap();
+
+        assert_eq!(rest, "");
+
+        assert!(matches!(
+            expr,
+            Expr::Record(v) if v == vec![
+                (
+                    String::from("a"),
+                    Expr::Record(vec![
+                        (
+                            String::from("x"),
+                            Expr::Number(1.0)
+                        )
+                    ])
+                ),
+                (
+                    String::from("b"),
+                    Expr::Record(vec![
+                        (
+                            String::from("y"),
+                            Expr::Number(2.0)
+                        )
+                    ])
+                )
+            ]
+        ));
+    }
+
+    #[test]
+    fn parses_record_with_list_field() {
+        let (rest, expr) = parse_record(r#"{ authors: ["user1"]; }"#).unwrap();
+        assert_eq!(rest, "");
+
+        assert!(matches!(
+            expr,
+            Expr::Record(v) if v == vec![
+                (
+                    String::from("authors"),
+                    Expr::List(vec![
+                        Expr::String(String::from("user1"))
+                    ])
+                )
+            ]
+        ));
     }
 
     #[test]

@@ -66,7 +66,7 @@ fn eval_program(p: &Program) -> Result<Value, String> {
         }
     }
 
-    Ok(eval_expr(export, &scope)?)
+    eval_expr(export, &scope)
 }
 
 fn eval_expr(expr: &Expr, scope: &HashMap<String, Value>) -> Result<Value, String> {
@@ -96,8 +96,8 @@ fn eval_expr(expr: &Expr, scope: &HashMap<String, Value>) -> Result<Value, Strin
             Ok(Value::Record(result?))
         }
         Expr::BinaryOp { left, right, op } => {
-            let left_value = eval_expr(&*left, scope)?;
-            let right_value = eval_expr(&*right, scope)?;
+            let left_value = eval_expr(left, scope)?;
+            let right_value = eval_expr(right, scope)?;
 
             match op {
                 BinOp::Add => match (left_value, right_value) {
@@ -301,6 +301,28 @@ mod tests {
     }
 
     #[test]
+    fn fails_on_bad_addition() {
+        let scope = HashMap::new();
+        let expr = Expr::BinaryOp {
+            op: BinOp::Add,
+            left: Box::new(Expr::Number(5.0)),
+            right: Box::new(Expr::String(String::from("hi"))),
+        };
+        assert!(eval_expr(&expr, &scope).is_err());
+    }
+
+    #[test]
+    fn fails_on_bad_multiplication() {
+        let scope = HashMap::new();
+        let expr = Expr::BinaryOp {
+            op: BinOp::Mul,
+            left: Box::new(Expr::Number(5.0)),
+            right: Box::new(Expr::String(String::from("hi"))),
+        };
+        assert!(eval_expr(&expr, &scope).is_err());
+    }
+
+    #[test]
     fn evals_string_concat() {
         let scope = HashMap::new();
         let expr = Expr::BinaryOp {
@@ -348,12 +370,13 @@ mod tests {
     }
 
     #[test]
-    fn evaluates_complex_program() {
+    fn evaluates_program_with_binops() {
         let src = r#"
         padding = margin * 2,
         margin = 4,
         greeting = "hello" + " world",
-        -> { +margin; +padding; +greeting },
+        record = { combined: padding + margin },
+        -> { +margin; +padding; +greeting; +record },
     "#;
         let (_, p) = parse_program(src).unwrap();
         let result = eval_program(&p).unwrap();
@@ -365,6 +388,96 @@ mod tests {
             "greeting".to_string(),
             Value::String("hello world".to_string()),
         );
+        expected.insert(
+            "record".to_string(),
+            Value::Record({
+                let mut res = IndexMap::new();
+                res.insert("combined".to_string(), Value::Number(12.0));
+                res
+            }),
+        );
+
+        assert_eq!(result, Value::Record(expected));
+    }
+
+    #[test]
+    fn evaluates_complex_configuration() {
+        let src = r#"
+name = "my-project",
+version = "0.1.0",
+
+authors = [
+    "user"
+],
+
+dependencies = {
+    nom: {
+        version: "8.0";
+    };
+
+    serde: {
+        version: "1.0";
+        features: [
+            "derive"
+        ];
+    };
+},
+
+build = {
+    source: "src";
+    output: "target";
+    debug: "true";
+},
+
+package = {
+    +name;
+    +version;
+    +authors;
+},
+
+-> {
+    +package;
+    +dependencies;
+    +build;
+},
+"#;
+
+        let (_, program) = parse_program(src).unwrap();
+        let result = eval_program(&program).unwrap();
+
+        let mut expected = IndexMap::new();
+
+        let mut package = IndexMap::new();
+        package.insert("name".to_string(), Value::String("my-project".to_string()));
+        package.insert("version".to_string(), Value::String("0.1.0".to_string()));
+        package.insert(
+            "authors".to_string(),
+            Value::List(vec![Value::String("user".to_string())]),
+        );
+
+        let mut dependencies = IndexMap::new();
+
+        let mut nom = IndexMap::new();
+        nom.insert("version".to_string(), Value::String("8.0".to_string()));
+
+        let mut serde = IndexMap::new();
+        serde.insert("version".to_string(), Value::String("1.0".to_string()));
+        serde.insert(
+            "features".to_string(),
+            Value::List(vec![Value::String("derive".to_string())]),
+        );
+
+        dependencies.insert("nom".to_string(), Value::Record(nom));
+        dependencies.insert("serde".to_string(), Value::Record(serde));
+
+        let mut build = IndexMap::new();
+        build.insert("source".to_string(), Value::String("src".to_string()));
+        build.insert("output".to_string(), Value::String("target".to_string()));
+        build.insert("debug".to_string(), Value::String("true".to_string()));
+
+        expected.insert("package".to_string(), Value::Record(package));
+        expected.insert("dependencies".to_string(), Value::Record(dependencies));
+        expected.insert("build".to_string(), Value::Record(build));
 
         assert_eq!(result, Value::Record(expected));
     }
