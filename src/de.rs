@@ -97,20 +97,13 @@ impl<'de> Deserializer<'de> for Value {
         }
     }
 
-    serde::forward_to_deserialize_any! [ i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool str string identifier char seq map bytes byte_buf unit unit_struct newtype_struct struct tuple_struct ignored_any ];
+    serde::forward_to_deserialize_any! [ i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool str string identifier char tuple seq map bytes byte_buf unit unit_struct newtype_struct struct tuple_struct ignored_any ];
 
     fn deserialize_option<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: serde::de::Visitor<'de>,
     {
         visitor.visit_some(self)
-    }
-
-    fn deserialize_tuple<V>(self, len: usize, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: serde::de::Visitor<'de>,
-    {
-        todo!()
     }
 
     fn deserialize_enum<V>(
@@ -285,5 +278,22 @@ mod tests {
         let result = Config2::deserialize(value).unwrap();
 
         assert_eq!(result, Config2 { mode: Mode::Debug });
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Point {
+        point: (i64, i64),
+    }
+
+    #[test]
+    fn deserializes_tuple() {
+        let value = Value::Record(IndexMap::from([(
+            "point".to_string(),
+            Value::List(vec![Value::Number(1.0), Value::Number(2.0)]),
+        )]));
+
+        let result = Point::deserialize(value).unwrap();
+
+        assert_eq!(result, Point { point: (1, 2) });
     }
 }
