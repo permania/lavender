@@ -119,6 +119,7 @@ fn eval_expr(expr: &Expr, scope: &HashMap<String, Value>) -> Result<Value, Strin
                 },
             }
         }
+        Expr::Bool(b) => Ok(Value::Bool(*b)),
     }
 }
 
@@ -163,6 +164,7 @@ fn free_vars(expr: &Expr) -> HashSet<String> {
     match expr {
         Expr::Number(_) => HashSet::new(),
         Expr::String(_) => HashSet::new(),
+        Expr::Bool(_) => HashSet::new(),
         Expr::Reference(n) => HashSet::from([n.to_string()]),
         Expr::List(items) => items.iter().flat_map(free_vars).collect(),
         Expr::Record(fields) => fields.iter().flat_map(|(_, v)| free_vars(v)).collect(),

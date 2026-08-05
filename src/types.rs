@@ -4,6 +4,7 @@ use indexmap::IndexMap;
 pub(crate) enum Value {
     Number(f64),
     String(String),
+    Bool(bool),
     List(Vec<Value>),
     Record(IndexMap<String, Value>),
 }
@@ -21,6 +22,7 @@ pub(crate) type Program = Vec<Statement>;
 pub(crate) enum Expr {
     Number(f64),
     String(String),
+    Bool(bool),
     Reference(String),
     List(Vec<Expr>),
     Record(Vec<Field>),

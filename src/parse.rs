@@ -45,8 +45,13 @@ fn parse_string_inner(input: &str) -> IResult<&str, String> {
     .parse(input)
 }
 
-pub(crate) fn parse_reference(input: &str) -> IResult<&str, Expr> {
-    map(identifier, |s: &str| Expr::Reference(s.to_string())).parse(input)
+pub(crate) fn parse_word(input: &str) -> IResult<&str, Expr> {
+    map(identifier, |s: &str| match s {
+        "true" => Expr::Bool(true),
+        "false" => Expr::Bool(false),
+        _ => Expr::Reference(s.to_string()),
+    })
+    .parse(input)
 }
 
 pub(crate) fn parse_list(input: &str) -> IResult<&str, Expr> {
@@ -89,10 +94,19 @@ fn parse_atom(input: &str) -> IResult<&str, Expr> {
     alt((
         parse_number,
         parse_string,
-        parse_reference,
+        parse_bool,
+        parse_word,
         parse_list,
         parse_record,
     ))
+    .parse(input)
+}
+
+fn parse_bool(input: &str) -> IResult<&str, Expr> {
+    map(
+        alt((value(true, tag("true")), value(false, tag("false")))),
+        Expr::Bool,
+    )
     .parse(input)
 }
 
@@ -101,7 +115,7 @@ fn parse_expr(input: &str) -> IResult<&str, Expr> {
         parse_add,
         parse_number,
         parse_string,
-        parse_reference,
+        parse_word,
         parse_list,
         parse_record,
     ))
@@ -189,6 +203,20 @@ mod tests {
     }
 
     #[test]
+    fn parses_boolean() {
+        let (rest, expr) = parse_word("true").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(expr, Expr::Bool(true)));
+    }
+
+    #[test]
+    fn parses_ident_on_boolean_prefix() {
+        let (rest, expr) = parse_word("trueFALSE").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(expr, Expr::Reference(s) if s == String::from("trueFALSE")));
+    }
+
+    #[test]
     fn parses_string() {
         let (rest, expr) = parse_string(r#""hello 1234 this is my string""#).unwrap();
         assert_eq!(rest, "");
@@ -213,21 +241,21 @@ mod tests {
 
     #[test]
     fn parses_reference() {
-        let (rest, expr) = parse_reference("a").unwrap();
+        let (rest, expr) = parse_word("a").unwrap();
         assert_eq!(rest, "");
         assert!(matches!(expr, Expr::Reference(r) if r == "a"));
     }
 
     #[test]
     fn parses_reference_with_trailing() {
-        let (rest, expr) = parse_reference("a trailing").unwrap();
+        let (rest, expr) = parse_word("a trailing").unwrap();
         assert_eq!(rest, " trailing");
         assert!(matches!(expr, Expr::Reference(r) if r == "a"));
     }
 
     #[test]
     fn fails_on_reference_with_digit_start() {
-        assert!(parse_reference("5a").is_err());
+        assert!(parse_word("5a").is_err());
     }
 
     #[test]
