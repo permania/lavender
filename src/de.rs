@@ -1,9 +1,9 @@
 use serde::{
     Deserializer,
-    de::{Error, IntoDeserializer, MapAccess, SeqAccess},
+    de::{IntoDeserializer, MapAccess, SeqAccess},
 };
 
-use crate::types::Value;
+use crate::{error::DeserializeError::ExpectedEnum, types::Value};
 
 struct SeqAccesser {
     iter: std::vec::IntoIter<Value>,
@@ -15,7 +15,7 @@ struct MapAccesser {
 }
 
 impl<'de> SeqAccess<'de> for SeqAccesser {
-    type Error = WhirlDeserializeError;
+    type Error = crate::Error;
 
     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
     where
@@ -26,7 +26,7 @@ impl<'de> SeqAccess<'de> for SeqAccesser {
 }
 
 impl<'de> MapAccess<'de> for MapAccesser {
-    type Error = WhirlDeserializeError;
+    type Error = crate::Error;
 
     fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
     where
@@ -49,25 +49,8 @@ impl<'de> MapAccess<'de> for MapAccesser {
     }
 }
 
-#[derive(Debug)]
-pub struct WhirlDeserializeError(String);
-
-impl std::fmt::Display for WhirlDeserializeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl std::error::Error for WhirlDeserializeError {}
-
-impl serde::de::Error for WhirlDeserializeError {
-    fn custom<T: std::fmt::Display>(msg: T) -> Self {
-        WhirlDeserializeError(msg.to_string())
-    }
-}
-
 impl<'de> Deserializer<'de> for Value {
-    type Error = WhirlDeserializeError;
+    type Error = crate::Error;
 
     fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
@@ -118,7 +101,7 @@ impl<'de> Deserializer<'de> for Value {
         match self {
             Value::String(s) => visitor.visit_enum(s.into_deserializer()),
 
-            _ => Err(WhirlDeserializeError("expected enum variant name".into())),
+            _ => Err(crate::Error::De(ExpectedEnum(self.r#type()))),
         }
     }
 }
