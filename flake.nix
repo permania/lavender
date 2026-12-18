@@ -35,8 +35,6 @@
             rust-bin.nightly.latest.rustfmt
             clippy
             rust-analyzer
-
-            libxkbcommon
           ];
         };
       }

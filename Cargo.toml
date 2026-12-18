@@ -1,5 +1,5 @@
 [package]
-name = "whirl"
+name = "lavender"
 version = "0.1.0"
 edition = "2024"
 
@@ -7,7 +7,8 @@ edition = "2024"
 indexmap = "2.14.0"
 nom = "8.0.0"
 petgraph = "0.8.3"
-serde = "1.0.229"
+serde = { version = "1.0.229" }
+thiserror = "2.0.21"
 
 [dev-dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
