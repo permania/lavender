@@ -2,9 +2,10 @@ use nom::{
     IResult, Parser,
     branch::alt,
     bytes::complete::{escaped_transform, tag},
-    character::complete::{alpha1, alphanumeric0, char, digit1, multispace0, none_of},
-    combinator::{all_consuming, map, map_res, opt, peek, recognize, value},
+    character::complete::{alpha1, alphanumeric1, char, multispace0, none_of},
+    combinator::{all_consuming, map, opt, peek, recognize, value},
     multi::{many0, separated_list0},
+    number::complete::double,
     sequence::{delimited, pair, preceded, separated_pair, terminated},
 };
 
@@ -18,11 +19,15 @@ where
 }
 
 fn identifier(input: &str) -> IResult<&str, &str> {
-    recognize(pair(alpha1, alphanumeric0)).parse(input)
+    recognize((
+        alt((alpha1, tag("_"))),
+        many0(alt((alphanumeric1, tag("_")))),
+    ))
+    .parse(input)
 }
 
 pub(crate) fn parse_number(input: &str) -> IResult<&str, Expr> {
-    map_res(digit1, |s: &str| s.parse::<f64>().map(Expr::Number)).parse(input)
+    map(double, Expr::Number).parse(input)
 }
 
 pub(crate) fn parse_string(input: &str) -> IResult<&str, Expr> {
@@ -92,21 +97,12 @@ fn parse_field(input: &str) -> IResult<&str, (String, Expr)> {
 
 fn parse_atom(input: &str) -> IResult<&str, Expr> {
     alt((
+        parse_word,
         parse_number,
         parse_string,
-        parse_bool,
-        parse_word,
         parse_list,
         parse_record,
     ))
-    .parse(input)
-}
-
-fn parse_bool(input: &str) -> IResult<&str, Expr> {
-    map(
-        alt((value(true, tag("true")), value(false, tag("false")))),
-        Expr::Bool,
-    )
     .parse(input)
 }
 
@@ -200,6 +196,41 @@ mod tests {
         let (rest, expr) = parse_number("5").unwrap();
         assert_eq!(rest, "");
         assert!(matches!(expr, Expr::Number(n) if n == 5.0));
+    }
+
+    #[test]
+    fn parses_float() {
+        let (rest, expr) = parse_number("1.5").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(expr, Expr::Number(n) if n == 1.5));
+    }
+
+    #[test]
+    fn parses_inf_start() {
+        let (rest, expr) = parse_expr("info_player_spawn").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(expr, Expr::Reference(s) if s == String::from("info_player_spawn")));
+    }
+
+    #[test]
+    fn parses_nan_reference() {
+        let (rest, expr) = parse_expr("nan").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(expr, Expr::Reference(s) if s == String::from("nan")));
+    }
+
+    #[test]
+    fn parses_negative_number() {
+        let (rest, expr) = parse_number("-5").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(expr, Expr::Number(n) if n == -5.0));
+    }
+
+    #[test]
+    fn parses_negative_float() {
+        let (rest, expr) = parse_number("-1.5").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(expr, Expr::Number(n) if n == -1.5));
     }
 
     #[test]
@@ -310,7 +341,9 @@ mod tests {
         let (rest, expr) = parse_record("{ key: value; }").unwrap();
 
         assert_eq!(rest, "");
-        dbg!(expr);
+        assert!(
+            matches!(expr, Expr::Record(v) if v == vec![(String::from("key"), Expr::Reference(String::from("value")))])
+        );
     }
 
     #[test]
@@ -371,6 +404,37 @@ mod tests {
         assert!(
             matches!(expr, Expr::Record(v) if v == vec![(String::from("key"), Expr::Reference(String::from("key")))])
         );
+    }
+
+    #[test]
+    fn fails_on_record_with_inherited_number() {
+        assert!(parse_record("{ +5 }").is_err());
+    }
+
+    #[test]
+    fn parses_inheritance_of_inf_prefixed_name() {
+        let (rest, expr) = parse_record("{ +inf_thing; }").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(
+            expr,
+            Expr::Record(v) if v == vec![(
+                "inf_thing".to_string(),
+                Expr::Reference("inf_thing".to_string())
+            )]
+        ));
+    }
+
+    #[test]
+    fn parses_inheritance_of_nan_prefixed_name() {
+        let (rest, expr) = parse_record("{ +nan_thing; }").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(
+            expr,
+            Expr::Record(v) if v == vec![(
+                "nan_thing".to_string(),
+                Expr::Reference("nan_thing".to_string())
+            )]
+        ));
     }
 
     #[test]
@@ -606,6 +670,26 @@ mod tests {
     }
 
     #[test]
+    fn parses_non_flat_program() {
+        let src = r#"
+string_flag = "hello world",
+border_weight = 15,
+boolean_flag = false,
+
+config = {
+   +string_flag;
+   +border_weight;
+   +boolean_flag;
+},
+
+-> config,
+    "#;
+        let (rest, program) = parse_program(src).unwrap();
+        assert_eq!(rest.trim(), "");
+        assert_eq!(program.len(), 5);
+    }
+
+    #[test]
     fn parses_program() {
         let src = r#"
         kipc = "/path/to/kipc",
@@ -618,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn fails_on_invalid_program_program() {
+    fn fails_on_program_with_syntax_error() {
         let src = r#"
         kipc = "/path/to/kipc",
         margin = 4,

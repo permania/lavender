@@ -93,6 +93,15 @@ pub(crate) enum Statement {
     Export(Expr),
 }
 
+impl std::fmt::Display for Statement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bind { name, value } => write!(f, "{name} = {value}"),
+            Self::Export(expr) => write!(f, "-> {expr}"),
+        }
+    }
+}
+
 pub(crate) type Field = (String, Expr);
 pub(crate) type Program = Vec<Statement>;
 
@@ -109,6 +118,37 @@ pub(crate) enum Expr {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+}
+
+impl std::fmt::Display for Expr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Number(n) => write!(f, "{n}"),
+            Self::String(s) => write!(f, "\"{s}\""),
+            Self::Bool(b) => write!(f, "{b}"),
+            Self::Reference(name) => write!(f, "{name}"),
+            Self::List(items) => {
+                write!(f, "[")?;
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{item}")?;
+                }
+                write!(f, "]")
+            }
+            Self::Record(fields) => {
+                write!(f, "{{")?;
+                for (name, value) in fields {
+                    write!(f, " {name}: {value};")?;
+                }
+                write!(f, " }}")
+            }
+            Self::BinaryOp { op, left, right } => {
+                write!(f, "({left} {op} {right})")
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

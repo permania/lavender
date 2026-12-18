@@ -106,6 +106,7 @@ impl<'de> Deserializer<'de> for Value {
     }
 }
 
+#[cfg(test)]
 mod tests {
     use indexmap::IndexMap;
     use serde::Deserialize;
