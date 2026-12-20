@@ -1,6 +1,6 @@
 use std::fmt::Display;
 
-use crate::types::BinOp;
+use crate::types::{BinOp, Span};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -63,8 +63,8 @@ pub enum DeserializeError {
     Custom(String),
 }
 
-impl<'a> From<nom::Err<nom::error::Error<&'a str>>> for Error {
-    fn from(err: nom::Err<nom::error::Error<&'a str>>) -> Self {
+impl<'a> From<nom::Err<nom::error::Error<Span<'a>>>> for Error {
+    fn from(err: nom::Err<nom::error::Error<Span<'a>>>) -> Self {
         match err {
             nom::Err::Error(_) | nom::Err::Failure(_) => Error::Parse(ParseError::InvalidSyntax),
             nom::Err::Incomplete(_) => Error::Parse(ParseError::Incomplete),

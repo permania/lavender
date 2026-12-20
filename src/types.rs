@@ -1,4 +1,5 @@
 use indexmap::IndexMap;
+use nom_locate::LocatedSpan;
 
 impl From<f64> for Value {
     fn from(value: f64) -> Self {
@@ -35,6 +36,8 @@ impl<T: Into<Value>> From<IndexMap<String, T>> for Value {
         Self::Record(value.into_iter().map(|(k, v)| (k, v.into())).collect())
     }
 }
+
+pub(crate) type Span<'a> = LocatedSpan<&'a str>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {

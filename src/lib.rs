@@ -6,6 +6,8 @@ use parse::parse_program;
 use serde::de::DeserializeOwned;
 use types::Value;
 
+use crate::types::Span;
+
 pub mod de;
 pub mod error;
 pub mod eval;
