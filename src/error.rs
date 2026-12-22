@@ -1,5 +1,7 @@
 use std::fmt::Display;
 
+use chumsky::span::Spanned;
+
 use crate::types::BinOp;
 
 #[derive(Debug, thiserror::Error)]
@@ -20,7 +22,7 @@ pub enum Error {
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
     #[error("invalid syntax")]
-    InvalidSyntax,
+    InvalidSyntax(Spanned<String>),
 
     #[error("not enough input")]
     Incomplete,

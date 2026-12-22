@@ -92,6 +92,7 @@ impl std::fmt::Display for Value {
 pub enum Statement {
     Bind { name: String, value: Spanned<Expr> },
     Export(Spanned<Expr>),
+    Placeholder,
 }
 
 impl std::fmt::Display for Statement {
@@ -99,6 +100,7 @@ impl std::fmt::Display for Statement {
         match self {
             Self::Bind { name, value } => write!(f, "{name} = {}", value.inner),
             Self::Export(expr) => write!(f, "-> {}", expr.inner),
+            Self::Placeholder => unreachable!(),
         }
     }
 }
@@ -108,6 +110,7 @@ pub(crate) type Program = Vec<Spanned<Statement>>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
+    Placeholder,
     Number(f64),
     String(String),
     Boolean(bool),
@@ -158,6 +161,7 @@ impl std::fmt::Display for Expr {
             Self::Unary { op, rhs } => {
                 write!(f, "({}{})", op, rhs.inner)
             }
+            Self::Placeholder => unreachable!(),
         }
     }
 }

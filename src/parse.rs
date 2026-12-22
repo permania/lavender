@@ -5,7 +5,8 @@ use chumsky::{
     error::Rich,
     extra,
     pratt::{infix, left, prefix},
-    primitive::{choice, end, just, none_of},
+    primitive::{any, choice, empty, end, just, none_of, one_of},
+    recovery::via_parser,
     recursive::recursive,
     span::Spanned,
     text::{self, ascii, whitespace},
@@ -24,10 +25,25 @@ fn word<'src>() -> impl Parser<'src, &'src str, Spanned<Expr>, extra::Err<Rich<'
         .spanned()
 }
 
+fn inner<'src>() -> impl Parser<'src, &'src str, (), extra::Err<Rich<'src, char>>> + Clone {
+    recursive(|inner| {
+        let body = inner.repeated();
+        let group = choice((
+            body.clone().delimited_by(just('('), just(')')),
+            body.clone().delimited_by(just('['), just(']')),
+            body.delimited_by(just('{'), just('}')),
+        ));
+        let plain = none_of("()[]{}\"").ignored();
+        let string = string().ignored();
+
+        choice((group, string, plain))
+    })
+}
+
 fn number<'src>()
 -> impl Parser<'src, &'src str, Spanned<Expr>, extra::Err<Rich<'src, char>>> + Clone {
     let prepoint = text::digits(10);
-    let postpoint = just(".").then(prepoint);
+    let postpoint = just('.').then(text::digits(10).recover_with(via_parser(empty())));
 
     prepoint
         .then(postpoint.or_not())
@@ -39,14 +55,17 @@ fn number<'src>()
 
 fn string<'src>()
 -> impl Parser<'src, &'src str, Spanned<Expr>, extra::Err<Rich<'src, char>>> + Clone {
-    let escape = just('\\').ignore_then(choice((
-        just('\\'),
-        just('/'),
-        just('"'),
-        just('n').to('\n'),
-        just('r').to('\r'),
-        just('t').to('\t'),
-    )));
+    let escape = just('\\').ignore_then(
+        choice((
+            just('\\'),
+            just('/'),
+            just('"'),
+            just('n').to('\n'),
+            just('r').to('\r'),
+            just('t').to('\t'),
+        ))
+        .recover_with(via_parser(any())),
+    );
 
     none_of("\\\"")
         .or(escape)
@@ -63,7 +82,14 @@ fn string<'src>()
 fn list<'src>(
     expr: impl Parser<'src, &'src str, Spanned<Expr>, extra::Err<Rich<'src, char>>> + Clone,
 ) -> impl Parser<'src, &'src str, Spanned<Expr>, extra::Err<Rich<'src, char>>> + Clone {
+    let skip = inner().and_is(just(',').not()).repeated().at_least(1);
+    let empty_slot = just(',').rewind().ignored();
+    let recovery =
+        choice((skip, empty_slot)).map_with(|_, e| Spanned::new(Expr::Placeholder, e.span()));
+
     let elts = expr
+        .then_ignore(one_of(",]").padded().rewind())
+        .recover_with(via_parser(recovery))
         .separated_by(just(',').padded())
         .allow_trailing()
         .collect::<Vec<Spanned<Expr>>>()
@@ -78,7 +104,18 @@ fn list<'src>(
 fn record<'src>(
     expr: impl Parser<'src, &'src str, Spanned<Expr>, extra::Err<Rich<'src, char>>> + Clone,
 ) -> impl Parser<'src, &'src str, Spanned<Expr>, extra::Err<Rich<'src, char>>> + Clone {
+    let skip = inner().and_is(just(';').not()).repeated().at_least(1);
+    let empty_slot = just(';').rewind().ignored();
+    let recovery = choice((skip, empty_slot)).map_with(|_, e| {
+        Spanned::new(
+            (String::new(), Spanned::new(Expr::Placeholder, e.span())),
+            e.span(),
+        )
+    });
+
     field(expr)
+        .then_ignore(one_of(";}").padded().rewind())
+        .recover_with(via_parser(recovery))
         .padded()
         .separated_by(just(';').padded())
         .allow_trailing()
@@ -110,7 +147,8 @@ fn field<'src>(
 fn op<'src>(
     atom: impl Parser<'src, &'src str, Spanned<Expr>, extra::Err<Rich<'src, char>>> + Clone,
 ) -> impl Parser<'src, &'src str, Spanned<Expr>, extra::Err<Rich<'src, char>>> + Clone {
-    let op = |c| just(c).padded();
+    let op = |c| just(c).padded().labelled("operator");
+
     atom.pratt((
         // Logical OR
         infix(left(1), op("||"), |lhs, _, rhs, e| Spanned {
@@ -271,13 +309,22 @@ fn expr<'src>() -> impl Parser<'src, &'src str, Spanned<Expr>, extra::Err<Rich<'
             parens,
         ));
 
-        op(atom)
+        op(atom).labelled("expression")
     })
 }
 
-fn program<'src>(
-    expr: impl Parser<'src, &'src str, Spanned<Expr>, extra::Err<Rich<'src, char>>> + Clone,
-) -> impl Parser<'src, &'src str, Spanned<Program>, extra::Err<Rich<'src, char>>> + Clone {
+pub(crate) fn program<'src>()
+-> impl Parser<'src, &'src str, Spanned<Program>, extra::Err<Rich<'src, char>>> + Clone {
+    let expr = expr();
+
+    let skip = inner()
+        .and_is(choice((just(","), just("->"))).not())
+        .repeated()
+        .at_least(1);
+    let empty_slot = just(',').rewind().ignored();
+    let recovery =
+        choice((skip, empty_slot)).map_with(|_, e| Spanned::new(Statement::Placeholder, e.span()));
+
     let binding = ascii::ident()
         .then_ignore(just('=').padded())
         .then(expr.clone())
@@ -294,6 +341,8 @@ fn program<'src>(
         .spanned();
 
     binding
+        .then_ignore(choice((just(","), just("->"))).padded().rewind())
+        .recover_with(via_parser(recovery))
         .separated_by(just(',').padded())
         .allow_trailing()
         .collect::<Vec<_>>()
@@ -306,175 +355,6 @@ fn program<'src>(
         .spanned()
         .padded()
         .then_ignore(end())
-}
-
-fn main() {
-    let cases = [
-        // Basic programs
-        "",
-        "-> 1",
-        "-> 5",
-        "-> true",
-        "-> false",
-        "-> null",
-        "-> \"hello\"",
-        "x = 5, -> x",
-        "x = 5, y = 10, -> x + y",
-        // Whitespace and statement boundaries
-        "-> 1 ",
-        "-> 1  ",
-        "\t-> 1\t",
-        "\n-> 1\n",
-        " -> 1",
-        "  -> 1  ",
-        "x = 1 -> x",
-        "x = 1, -> x",
-        "x = 1 , -> x",
-        "x = 1,->x",
-        "x=1,->x",
-        "x = 1,\ny = 2,\n-> x",
-        "x = 1,\n    y = 2,\n    -> x",
-        "x = 1, y = 2 -> x",
-        "x = 1, y = 2, -> x",
-        "x = 1, y = 2, z = 3, -> z",
-        // Bindings
-        "x = 1, -> x",
-        "x = 1, y = 2, -> x",
-        "x = 1, y = 2, -> y",
-        "x = 1, y = 2, -> x + y",
-        "foo = \"bar\", -> foo",
-        "foo = true, -> foo",
-        "foo = [1, 2, 3], -> foo",
-        "foo = { bar: 1 }, -> foo",
-        "x = 1 + 2, -> x",
-        "x = (1 + 2), -> x",
-        // Exports
-        "-> 1",
-        "-> \"hello\"",
-        "-> true",
-        "-> [1, 2, 3]",
-        "-> { foo: 1 }",
-        "x = 1, -> x",
-        "x = 1, -> x + 1",
-        "x = 1, -> { value: x }",
-        // Inherited record fields
-        "kipc = \"/path/to/kipc\", margin = 4, -> { +kipc; +margin }",
-        "kipc = \"/path/to/kipc\", -> { +kipc }",
-        "margin = 4, -> { +margin; other: 2 }",
-        "x = 1, -> { +x; y: 2 }",
-        "-> { +foo }",
-        "-> { +foo; +bar }",
-        "-> { foo: 1; +bar }",
-        "-> { +foo; bar: 1 }",
-        // Nested structures
-        "-> []",
-        "-> [1]",
-        "-> [1, 2, 3]",
-        "-> {}",
-        "-> { foo: 1 }",
-        "-> { foo: 1; bar: 2 }",
-        "-> { foo: [1, 2, 3] }",
-        "-> { foo: { bar: 1 } }",
-        "-> [{ foo: 1 }, { bar: 2 }]",
-        "x = { foo: 1; bar: 2 }, -> x::foo",
-        "x = [1, 2, 3], -> x",
-        // Expressions and operators
-        "-> 1 + 2",
-        "-> 1 - 2",
-        "-> 2 * 3",
-        "-> 6 / 2",
-        "-> 7 % 3",
-        "-> -1",
-        "-> !true",
-        "-> 1 == 1",
-        "-> 1 != 2",
-        "-> 1 < 2",
-        "-> 2 > 1",
-        "-> 1 <= 2",
-        "-> 2 >= 1",
-        "-> true && false",
-        "-> true || false",
-        "-> 1 @ [1, 2, 3]",
-        "-> foo::bar",
-        "-> foo::bar::baz",
-        "-> (1 + 2) * 3",
-        "-> 1 + 2 * 3",
-        "-> (1 < 2) < 3",
-        // Number parser cases
-        "-> 1.095",
-        "-> +",
-        "-> -",
-        "-> 1.",
-        "-> 01",
-        "-> 5",
-        "-> 53",
-        "-> 1",
-        "-> -1",
-        "-> t",
-        "-> 5.3",
-        "-> -1.2",
-        "-> 1.r",
-        "-> inf",
-        "-> nan",
-        // Malformed programs
-        ", -> 1",
-        ",, -> 1",
-        "x = 1,, -> x",
-        "x = 1, , -> x",
-        "x = 1, y = 2,, -> x",
-        "x = 1",
-        "x = 1,",
-        "x = 1, y = 2",
-        "->",
-        "x = 1, ->",
-        "-> 1, -> 2",
-        "-> 1 garbage",
-        "x = 1, -> x garbage",
-        "x = 1, y = 2, -> x garbage",
-        "= 1, -> 1",
-        "x =, -> x",
-        "x = 1, y =, -> x",
-        "x = 1 ->",
-        "x = 1, y = 2 ->",
-        "x = 1, y = 2, z = -> x",
-        "x = 1, -> x,",
-        "x = 1, -> x, -> y",
-        "x = 1, y = 2, -> x, z = 3",
-        // Malformed expressions
-        "-> 1 +",
-        "-> 1 *",
-        "-> 1 == ",
-        "-> (1 + 2",
-        "-> 1 + 2)",
-        "-> ()",
-        "-> 1 <",
-        "-> !",
-        "-> --1",
-        "-> 1 + + 2",
-        // Malformed records and lists
-        "-> {",
-        "-> { foo: }",
-        "-> { foo }",
-        "-> { foo: 1",
-        "-> { foo: 1; }",
-        "-> { ; foo: 1 }",
-        "-> [",
-        "-> [1,",
-        "-> [1,, 2]",
-        "-> { foo: 1; bar: }",
-        // Semantic edge cases (syntactically valid)
-        "x = 1, x = 2, -> x",
-        "x = 1, y = x, -> y",
-        "x = y, -> x",
-        "-> unknown",
-        "-> foo::bar",
-        "x = x, -> x",
-        "x = 1, y = 2, -> x::y",
-    ];
-
-    for c in cases {
-        println!("{:?}", program(expr()).parse(c));
-    }
 }
 
 #[cfg(test)]
@@ -495,7 +375,7 @@ mod tests {
     }
 
     fn parse_program(src: &str) -> Spanned<Vec<Spanned<Statement>>> {
-        program(expr())
+        program()
             .parse(src)
             .into_result()
             .expect("program should parse")
@@ -506,6 +386,16 @@ mod tests {
             inner,
             span: (0..0).into(),
         }
+    }
+
+    fn error_spans(src: &str) -> Vec<(usize, usize)> {
+        program()
+            .parse(src)
+            .into_output_errors()
+            .1
+            .iter()
+            .map(|e| (e.span().start, e.span().end))
+            .collect()
     }
 
     // Recursively remove source locations so structural tests don't depend
@@ -568,7 +458,7 @@ mod tests {
 
     fn assert_program_fails(src: &str) {
         assert!(
-            program(expr()).parse(src).into_result().is_err(),
+            program().parse(src).into_result().is_err(),
             "program should fail: {src}"
         );
     }
@@ -1406,5 +1296,29 @@ mod tests {
         } else {
             panic!("expected binary expression");
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Errors
+    // -------------------------------------------------------------------------
+
+    macro_rules! error_tests {
+    ($($name:ident: $src:expr => $spans:expr,)*) => {$(
+        #[test]
+        fn $name() {
+            assert_eq!(error_spans($src), $spans);
+        }
+    )*};
+}
+
+    error_tests! {
+        error_trailing_dot: "-> [1., 3]" => [(6, 7)],
+        error_record_bad_separator: "-> {a: 1.; b: 1, c: 2}" => [(9, 10), (15, 16)],
+        error_empty_slot: "-> [1,,2 3]" => [(6, 7), (9, 10)],
+        error_bindings: "x = 1 2, y = 1., -> x" => [(6, 7), (15, 16)],
+        error_unclosed_record: "-> [1, {a: 2]" => [(12, 13)],
+        error_bracket_in_string: r#"-> [1 "a]b", 4]"# => [(6, 7)],
+        error_comma_in_string: r#"x = 1 "a,b", -> x"# => [(6, 7)],
+        error_bad_escape: r#"-> ["a\qb", 1 2]"# => [(7, 8), (14, 15)],
     }
 }
