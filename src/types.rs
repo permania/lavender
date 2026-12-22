@@ -1,5 +1,5 @@
+use chumsky::span::Spanned;
 use indexmap::IndexMap;
-use nom_locate::LocatedSpan;
 
 impl From<f64> for Value {
     fn from(value: f64) -> Self {
@@ -21,7 +21,7 @@ impl From<&str> for Value {
 
 impl From<bool> for Value {
     fn from(value: bool) -> Self {
-        Self::Bool(value)
+        Self::Boolean(value)
     }
 }
 
@@ -37,13 +37,11 @@ impl<T: Into<Value>> From<IndexMap<String, T>> for Value {
     }
 }
 
-pub(crate) type Span<'a> = LocatedSpan<&'a str>;
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Number(f64),
     String(String),
-    Bool(bool),
+    Boolean(bool),
     List(Vec<Value>),
     Record(IndexMap<String, Value>),
 }
@@ -53,7 +51,7 @@ impl Value {
         match self {
             Self::Number(_) => "number",
             Self::String(_) => "string",
-            Self::Bool(_) => "boolean",
+            Self::Boolean(_) => "boolean",
             Self::List(_) => "list",
             Self::Record(_) => "record",
         }
@@ -65,7 +63,7 @@ impl std::fmt::Display for Value {
         match self {
             Self::Number(n) => write!(f, "{n}"),
             Self::String(s) => write!(f, "\"{s}\""),
-            Self::Bool(b) => write!(f, "{b}"),
+            Self::Boolean(b) => write!(f, "{b}"),
             Self::List(items) => {
                 write!(f, "[")?;
                 for (i, item) in items.iter().enumerate() {
@@ -91,35 +89,39 @@ impl std::fmt::Display for Value {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum Statement {
-    Bind { name: String, value: Expr },
-    Export(Expr),
+pub enum Statement {
+    Bind { name: String, value: Spanned<Expr> },
+    Export(Spanned<Expr>),
 }
 
 impl std::fmt::Display for Statement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Bind { name, value } => write!(f, "{name} = {value}"),
-            Self::Export(expr) => write!(f, "-> {expr}"),
+            Self::Bind { name, value } => write!(f, "{name} = {}", value.inner),
+            Self::Export(expr) => write!(f, "-> {}", expr.inner),
         }
     }
 }
 
-pub(crate) type Field = (String, Expr);
-pub(crate) type Program = Vec<Statement>;
+pub(crate) type Field = (String, Spanned<Expr>);
+pub(crate) type Program = Vec<Spanned<Statement>>;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Expr {
+pub enum Expr {
     Number(f64),
     String(String),
-    Bool(bool),
+    Boolean(bool),
     Reference(String),
-    List(Vec<Expr>),
-    Record(Vec<Field>),
-    BinaryOp {
+    List(Vec<Spanned<Expr>>),
+    Record(Vec<Spanned<Field>>),
+    Binary {
         op: BinOp,
-        left: Box<Expr>,
-        right: Box<Expr>,
+        lhs: Box<Spanned<Expr>>,
+        rhs: Box<Spanned<Expr>>,
+    },
+    Unary {
+        op: UnOp,
+        rhs: Box<Spanned<Expr>>,
     },
 }
 
@@ -128,7 +130,7 @@ impl std::fmt::Display for Expr {
         match self {
             Self::Number(n) => write!(f, "{n}"),
             Self::String(s) => write!(f, "\"{s}\""),
-            Self::Bool(b) => write!(f, "{b}"),
+            Self::Boolean(b) => write!(f, "{b}"),
             Self::Reference(name) => write!(f, "{name}"),
             Self::List(items) => {
                 write!(f, "[")?;
@@ -136,22 +138,34 @@ impl std::fmt::Display for Expr {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "{item}")?;
+                    write!(f, "{}", item.inner)?;
                 }
                 write!(f, "]")
             }
             Self::Record(fields) => {
                 write!(f, "{{")?;
-                for (name, value) in fields {
-                    write!(f, " {name}: {value};")?;
+                for (i, field) in fields.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, " ")?;
+                    }
+                    write!(f, "{}: {};", field.inner.0, field.inner.1.inner)?;
                 }
-                write!(f, " }}")
+                write!(f, "}}")
             }
-            Self::BinaryOp { op, left, right } => {
-                write!(f, "({left} {op} {right})")
+            Self::Binary { op, lhs, rhs } => {
+                write!(f, "({} {op} {})", lhs.inner, rhs.inner)
+            }
+            Self::Unary { op, rhs } => {
+                write!(f, "({}{})", op, rhs.inner)
             }
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UnOp {
+    Negate,
+    Not,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -160,6 +174,28 @@ pub enum BinOp {
     Sub,
     Mul,
     Div,
+    Mod,
+    Less,
+    Eq,
+    NotEq,
+    Greater,
+    LessEq,
+    GreaterEq,
+    And,
+    Or,
+    Member,
+    Access,
+}
+
+impl std::fmt::Display for UnOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let op = match self {
+            Self::Negate => "-",
+            Self::Not => "!",
+        };
+
+        write!(f, "{op}")
+    }
 }
 
 impl std::fmt::Display for BinOp {
@@ -169,6 +205,17 @@ impl std::fmt::Display for BinOp {
             Self::Sub => "-",
             Self::Mul => "*",
             Self::Div => "/",
+            Self::Mod => "%",
+            Self::Less => "<",
+            Self::Eq => "==",
+            Self::NotEq => "!=",
+            Self::Greater => ">",
+            Self::LessEq => "<=",
+            Self::GreaterEq => ">=",
+            Self::And => "&&",
+            Self::Or => "||",
+            Self::Member => "@",
+            Self::Access => "::",
         };
 
         write!(f, "{op}")

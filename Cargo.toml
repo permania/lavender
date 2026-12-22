@@ -4,9 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+chumsky = { version = "0.14.2", features = ["pratt"] }
 indexmap = "2.14.0"
-nom = "8.0.0"
-nom_locate = "5.0.0"
 petgraph = "0.8.3"
 serde = { version = "1.0.229" }
 thiserror = "2.0.21"
